@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.mapper.TransBranchFlowListMapper">
+
+    <resultMap id="BaseResultMap" type="com.example.domain.TransBranchFlowList">
+            <id property="id" column="id" jdbcType="INTEGER"/>
+            <result property="interfaceName" column="interface_name" jdbcType="VARCHAR"/>
+            <result property="methodName" column="method_name" jdbcType="VARCHAR"/>
+            <result property="businessKey" column="business_key" jdbcType="VARCHAR"/>
+            <result property="seqNum" column="seq_num" jdbcType="INTEGER"/>
+            <result property="inputParam" column="input_param" jdbcType="OTHER"/>
+            <result property="outputParam" column="output_param" jdbcType="OTHER"/>
+            <result property="type" column="type" jdbcType="CHAR"/>
+            <result property="status" column="status" jdbcType="CHAR"/>
+            <result property="startTime" column="start_time" jdbcType="TIMESTAMP"/>
+            <result property="endTime" column="end_time" jdbcType="TIMESTAMP"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        id,interface_name,method_name,
+        business_key,seq_num,input_param,
+        output_param,type,status,
+        start_time,end_time
+    </sql>
+</mapper>
