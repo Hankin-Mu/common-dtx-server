@@ -8,13 +8,13 @@
     </parent>
 
     <modelVersion>4.0.0</modelVersion>
-    <packaging>pom</packaging>
+    <packaging>jar</packaging>
 
     <groupId>com.example</groupId>
-    <artifactId>dtx-saga-client-starter</artifactId>
+    <artifactId>dtx-saga-server-starter</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-    <name>dtx-saga-client-starter</name>
-    <description>Auto initialize database tables on application startup</description>
+    <name>dtx-saga-server-starter</name>
+    <description>dtx server</description>
 
     <properties>
         <java.version>11</java.version>
@@ -59,12 +59,55 @@
             <artifactId>druid-spring-boot-starter</artifactId>
             <version>1.2.19</version>
         </dependency>
-
+        <dependency>
+            <groupId>io.swagger.core.v3</groupId>
+            <artifactId>swagger-jaxrs2</artifactId>
+            <version>2.0.0</version>
+        </dependency>
+<!--        <dependency>-->
+<!--            <groupId>com.google.guava</groupId>-->
+<!--            <artifactId>guava</artifactId>-->
+<!--            <version>20.0</version>-->
+<!--        </dependency>-->
         <!-- Guava -->
         <dependency>
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>
             <version>33.2.1-jre</version>
+        </dependency>
+
+        <dependency>
+            <groupId>com.alipay.dtx</groupId>
+            <artifactId>dtx-sofaboot</artifactId>
+            <version>2.4.1</version>
+        </dependency>
+
+        <!-- https://mvnrepository.com/artifact/com.alipay.dtx/dtx-rpc -->
+        <dependency>
+            <groupId>com.alipay.dtx</groupId>
+            <artifactId>dtx-rpc</artifactId>
+            <version>2.4.1</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-autoconfigure</artifactId>
+            <version>2.7.9</version>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
+            <version>2.7.9</version>
         </dependency>
     </dependencies>
 

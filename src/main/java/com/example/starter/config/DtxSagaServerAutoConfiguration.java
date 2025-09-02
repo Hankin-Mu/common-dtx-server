@@ -1,0 +1,122 @@
+package com.example.starter.config;
+
+import com.alipay.dtx.client.saga.config.DtxSagaStateMachineConfig;
+import com.alipay.sofa.dtx.client.aop.ComponentScanner;
+import com.example.starter.properties.DtxSagaServerProperties;
+import com.example.starter.service.SagaInvokeService;
+import com.example.starter.service.SagaTableInitializerService;
+import com.example.starter.service.impl.SagaInvokeServiceImpl;
+import io.seata.saga.engine.StateMachineEngine;
+import io.seata.saga.engine.impl.ProcessCtrlStateMachineEngine;
+import io.seata.saga.rm.StateMachineEngineHolder;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import org.springframework.core.io.support.ResourcePatternResolver;
+
+import javax.sql.DataSource;
+import java.io.IOException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionHandler;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+
+@Configuration
+@ConditionalOnClass({DataSource.class})
+@ConditionalOnBean({DataSource.class})
+@ComponentScan("com.example.starter")
+@EnableConfigurationProperties(DtxSagaServerProperties.class)
+@ConditionalOnProperty(prefix = "s3c.dtx.saga.server", name = "enabled", havingValue = "true", matchIfMissing = true)
+public class DtxSagaServerAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ComponentScanner componentScanner() {
+        ComponentScanner componentScanner = new ComponentScanner();
+        return componentScanner;
+    }
+
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ThreadPoolExecutor.CallerRunsPolicy callerRunsPolicy() {
+        // 返回一个CallerRunsPolicy实例
+        return new ThreadPoolExecutor.CallerRunsPolicy();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ThreadPoolExecutor threadPoolExecutor(RejectedExecutionHandler callerRunsPolicy) {
+        ThreadPoolExecutor threadPoolExecutor = new ThreadPoolExecutor(
+                10, // core pool size
+                20, // maximum pool size
+                60L, // keep-alive time for idle threads
+                java.util.concurrent.TimeUnit.SECONDS, // time unit for keep-alive time
+                new LinkedBlockingQueue<>(100), // work queue,
+                new ThreadFactory() {
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        return new Thread("dtx-saga-thread-" + r.hashCode());
+                    }
+                },
+                callerRunsPolicy // rejection policy
+        );
+
+        return threadPoolExecutor;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public DtxSagaStateMachineConfig dtxSagaStateMachineConfig(DataSource dataSource, ThreadPoolExecutor threadPoolExecutor) throws IOException {
+        ResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
+        Resource[] resources = resolver.getResources("classpath:statelang/*.json");
+
+        DtxSagaStateMachineConfig config = new DtxSagaStateMachineConfig();
+        config.setDataSource(dataSource);
+        config.setResources(resources);
+        config.setEnableAsync(true);
+        config.setThreadPoolExecutor(threadPoolExecutor);
+        config.setSagaBranchRegisterEnable(true);
+
+        return config;
+    }
+
+    @Bean("stateMachineEngine")
+    @ConditionalOnMissingBean
+    public ProcessCtrlStateMachineEngine processCtrlStateMachineEngine(DtxSagaStateMachineConfig dtxSagaStateMachineConfig) throws IOException {
+        ProcessCtrlStateMachineEngine processCtrlStateMachineEngine = new ProcessCtrlStateMachineEngine();
+        processCtrlStateMachineEngine.setStateMachineConfig(dtxSagaStateMachineConfig);
+
+        return processCtrlStateMachineEngine;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public StateMachineEngineHolder stateMachineEngineHolder(@Qualifier("stateMachineEngine") StateMachineEngine stateMachineEngine){
+        StateMachineEngineHolder stateMachineEngineHolder = new StateMachineEngineHolder();
+        // 这里可以设置默认的状态机引擎，如果需要的话
+        stateMachineEngineHolder.setStateMachineEngine(stateMachineEngine);
+        return stateMachineEngineHolder;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SagaInvokeService sagaInvokeService(@Qualifier("stateMachineEngine")StateMachineEngine stateMachineEngine) {
+        return new SagaInvokeServiceImpl(stateMachineEngine);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SagaTableInitializerService sagaTableInitializerService(DataSource dataSource, DtxSagaServerProperties dtxSagaServerProperties) {
+        return new SagaTableInitializerService(dataSource,dtxSagaServerProperties);
+    }
+}
