@@ -1,6 +1,6 @@
-package com.example.starter.service;
+package com.server.example.starter.service;
 
-import com.example.starter.properties.DtxSagaServerProperties;
+import com.server.example.starter.properties.DtxSagaServerProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;

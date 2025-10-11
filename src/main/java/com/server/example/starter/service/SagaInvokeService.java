@@ -1,6 +1,6 @@
-package com.example.starter.service;
+package com.server.example.starter.service;
 
-import com.example.starter.domain.Result;
+import com.server.example.starter.domain.Result;
 
 import java.util.Map;
 

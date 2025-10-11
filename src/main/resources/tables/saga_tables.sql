@@ -1,3 +1,19 @@
+CREATE TABLE `dtx_state_machine_def`
+(
+    `id`               varchar(32) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'id',
+    `name`             varchar(255) CHARACTER SET utf8 COLLATE utf8_general_ci NOT NULL COMMENT 'name',
+    `tenant_id`        varchar(32) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'tenant id',
+    `app_name`         varchar(32) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'application name',
+    `type`             varchar(20) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL COMMENT 'state language type',
+    `comment_`         varchar(255) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL COMMENT 'comment',
+    `ver`              varchar(16) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'version',
+    `gmt_create`       datetime(3) NOT NULL COMMENT 'create time',
+    `status`           varchar(2) CHARACTER SET utf8 COLLATE utf8_general_ci   NOT NULL COMMENT 'status(AC:active|IN:inactive)',
+    `content`          longtext CHARACTER SET utf8 COLLATE utf8_general_ci NULL COMMENT 'content',
+    `recover_strategy` varchar(16) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL COMMENT 'transaction recover strategy(compensate|retry)',
+    PRIMARY KEY (`id`) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8 COLLATE = utf8_general_ci COMMENT = 'state machine definition' ROW_FORMAT = Dynamic;
+
 CREATE TABLE `dtx_state_inst`
 (
     `id`                       varchar(48) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'id',
@@ -21,23 +37,6 @@ CREATE TABLE `dtx_state_inst`
 ) ENGINE = InnoDB CHARACTER SET = utf8 COLLATE = utf8_general_ci COMMENT = 'state instance' ROW_FORMAT = Dynamic;
 
 
-CREATE TABLE `dtx_state_machine_def`
-(
-    `id`               varchar(32) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'id',
-    `name`             varchar(255) CHARACTER SET utf8 COLLATE utf8_general_ci NOT NULL COMMENT 'name',
-    `tenant_id`        varchar(32) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'tenant id',
-    `app_name`         varchar(32) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'application name',
-    `type`             varchar(20) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL COMMENT 'state language type',
-    `comment_`         varchar(255) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL COMMENT 'comment',
-    `ver`              varchar(16) CHARACTER SET utf8 COLLATE utf8_general_ci  NOT NULL COMMENT 'version',
-    `gmt_create`       datetime(3) NOT NULL COMMENT 'create time',
-    `status`           varchar(2) CHARACTER SET utf8 COLLATE utf8_general_ci   NOT NULL COMMENT 'status(AC:active|IN:inactive)',
-    `content`          longtext CHARACTER SET utf8 COLLATE utf8_general_ci NULL COMMENT 'content',
-    `recover_strategy` varchar(16) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL COMMENT 'transaction recover strategy(compensate|retry)',
-    PRIMARY KEY (`id`) USING BTREE
-) ENGINE = InnoDB CHARACTER SET = utf8 COLLATE = utf8_general_ci COMMENT = 'state machine definition' ROW_FORMAT = Dynamic;
-
-
 CREATE TABLE `dtx_state_machine_inst`
 (
     `id`                  varchar(128) CHARACTER SET utf8 COLLATE utf8_general_ci NOT NULL COMMENT 'id',
@@ -57,3 +56,15 @@ CREATE TABLE `dtx_state_machine_inst`
     PRIMARY KEY (`id`) USING BTREE,
     UNIQUE INDEX `unikey_buz_tenant`(`business_key`, `tenant_id`) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8 COLLATE = utf8_general_ci COMMENT = 'state machine instance' ROW_FORMAT = Dynamic;
+
+CREATE TABLE `servce_action_manager`
+(
+    `id`              bigint(20) NOT NULL AUTO_INCREMENT,
+    `service_name`    varchar(100) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL,
+    `service_class`   varchar(255) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL,
+    `state_lang_name` varchar(100) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL,
+    `version`         char(10) CHARACTER SET utf8 COLLATE utf8_general_ci NULL DEFAULT NULL,
+    `create_time`     datetime NOT NULL,
+    `update_time`     datetime NOT NULL ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`) USING BTREE
+) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8 COLLATE = utf8_general_ci ROW_FORMAT = Dynamic;

@@ -1,6 +1,6 @@
-package com.example.starter.annotation;
+package com.server.example.starter.annotation;
 
-import com.example.starter.config.DtxSagaServerAutoConfiguration;
+import com.server.example.starter.config.DtxSagaServerAutoConfiguration;
 import org.springframework.context.annotation.Import;
 
 /**

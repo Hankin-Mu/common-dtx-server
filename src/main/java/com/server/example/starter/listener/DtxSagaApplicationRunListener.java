@@ -1,7 +1,7 @@
-package com.example.starter.listener;
+package com.server.example.starter.listener;
 
 import com.alipay.dtx.rpc.server.impl.RpcServer;
-import com.example.starter.mockserver.MockServerMessageHandler;
+import com.server.example.starter.mockserver.MockServerMessageHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ConfigurableBootstrapContext;
@@ -57,12 +57,20 @@ public class DtxSagaApplicationRunListener implements SpringApplicationRunListen
             MockServerMessageHandler mockServerMessageHandler = new MockServerMessageHandler();
             mockServerMessageHandler.setRpcServer(rpcServer);
             rpcServer.setServerMessageHandler(mockServerMessageHandler);
+
+//            SagaServerMessageHandler serverMessageHandler = new SagaServerMessageHandler();
+//            SagaTransactionExecutor executor = new SagaTransactionExecutor();
+//            executor.setRpcServer(rpcServer);
+//            serverMessageHandler.setTransactionExecutor(executor);
+//            rpcServer.setServerMessageHandler(serverMessageHandler);
+
             rpcServer.init();
 
             logger.info("dtx server init finish....");
 
         } catch (Exception e) {
             logger.error("dtx server init 出错！", e);
+            throw new RuntimeException(e);
         }
     }
 }

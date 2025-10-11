@@ -1,5 +1,7 @@
-package com.example.starter.util;
+package com.server.example.starter.util;
 
+import com.alipay.dtx.common.util.CollectionUtil;
+import com.alipay.sofa.common.utils.StringUtil;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.File;
@@ -16,7 +18,7 @@ import java.util.*;
  */
 public class SagaStateMachineGeneratorService {
 
-    public static Map<String, Object> generateStateMachine(List<Participant> participants, String name) {
+    public static Map<String, Object> generateStateMachine(List<Participant> participants, String name) throws ClassNotFoundException {
         Objects.requireNonNull(participants, "participants 不能为空");
         if (participants.isEmpty()) throw new IllegalArgumentException("participants 不能为空列表");
         Objects.requireNonNull(name, "state machine name 不能为空");
@@ -51,6 +53,16 @@ public class SagaStateMachineGeneratorService {
                     .setCatch(Collections.singletonList(
                             new CatchNode(Collections.singletonList("java.lang.Throwable"), "CompensationTrigger")
                     ));
+
+            if (p.getServiceType() != null) {
+                normalStateNode.setServiceType("genericInvoke");
+                normalStateNode.setActionClass(p.getServiceType().getName());
+
+                List<String> paramTypes = ReflectUtil.getMethodNames(Class.forName(normalStateNode.actionClass), normalStateNode.serviceMethod);
+                if(CollectionUtil.isNotEmpty(paramTypes)) {
+                    normalStateNode.setParameterTypes(paramTypes);
+                }
+            }
 
             if (p.getCompensateMethod() != null && !p.getCompensateMethod().trim().isEmpty()) {
                 normalStateNode.setCompensateState(compensateStateName);
@@ -106,6 +118,16 @@ public class SagaStateMachineGeneratorService {
                     .setServiceMethod(compensateMethod)
                     .setInput(convertDtoInputToListMap(p.getInputDtoType()))
                     .setOutput(buildOutputMap(stateName));
+
+            if (!StringUtil.isEmpty(normalStateNode.serviceType)) {
+                compensateNode.setServiceType("genericInvoke");
+                compensateNode.setActionClass(normalStateNode.actionClass);
+
+                List<String> paramTypes = ReflectUtil.getMethodNames(Class.forName(compensateNode.actionClass), compensateNode.serviceMethod);
+                if(CollectionUtil.isNotEmpty(paramTypes)) {
+                    compensateNode.setParameterTypes(paramTypes);
+                }
+            }
 
             // 补偿节点继承 Retry 策略
             if (p.getRetryNode() != null) {
@@ -192,6 +214,7 @@ public class SagaStateMachineGeneratorService {
 
     // ===== 改成 Builder 模式 =====
     public static class Participant {
+        private final Class<?> serviceType;
         //服务名称
         private final String serviceName;
         //正向方法
@@ -212,6 +235,7 @@ public class SagaStateMachineGeneratorService {
         private final RetryNode retryNode;
 
         private Participant(Builder builder) {
+            this.serviceType = builder.serviceType;
             this.serviceName = builder.serviceName;
             this.serviceMethod = builder.serviceMethod;
             this.compensateMethod = builder.compensateMethod;
@@ -228,10 +252,19 @@ public class SagaStateMachineGeneratorService {
             return new Builder(serviceName, serviceMethod, inputDtoType);
         }
 
+        public static Builder builder(Class<?> serviceType, String serviceMethod, Class<?> inputDtoType) {
+            return new Builder(serviceType, serviceMethod, inputDtoType);
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
         public static class Builder {
-            private final String serviceName;
-            private final String serviceMethod;
-            private final Class<?> inputDtoType;
+            private Class<?> serviceType;
+            private String serviceName;
+            private String serviceMethod;
+            private Class<?> inputDtoType;
             private String compensateMethod;
             private String inputJson;
             private Class<?> outputDtoType;
@@ -244,6 +277,36 @@ public class SagaStateMachineGeneratorService {
                 this.serviceName = Objects.requireNonNull(serviceName, "serviceName 不能为空");
                 this.serviceMethod = Objects.requireNonNull(serviceMethod, "serviceMethod 不能为空");
                 this.inputDtoType = Objects.requireNonNull(inputDtoType, "inputDtoType 不能为空");
+            }
+
+            public Builder(Class<?> serviceType, String serviceMethod, Class<?> inputDtoType) {
+                this.serviceType = Objects.requireNonNull(serviceType, "serviceType 不能为空");
+                this.serviceMethod = Objects.requireNonNull(serviceMethod, "serviceMethod 不能为空");
+                this.inputDtoType = Objects.requireNonNull(inputDtoType, "inputDtoType 不能为空");
+            }
+
+            public Builder() {
+
+            }
+
+            public Builder serviceType(Class<?> serviceType) {
+                this.serviceType = serviceType;
+                return this;
+            }
+
+            public Builder serviceName(String serviceName) {
+                this.serviceName = serviceName;
+                return this;
+            }
+
+            public Builder serviceMethod(String serviceMethod) {
+                this.serviceMethod = serviceMethod;
+                return this;
+            }
+
+            public Builder inputDtoType(Class<?> inputDtoType) {
+                this.inputDtoType = inputDtoType;
+                return this;
             }
 
             public Builder compensateMethod(String compensateMethod) {
@@ -287,7 +350,19 @@ public class SagaStateMachineGeneratorService {
         }
 
         // ====== getters ======
+        public Class<?> getServiceType() {
+            return serviceType;
+        }
+
         public String getServiceName() {
+            if (serviceName == null || serviceName.trim().isEmpty()) {
+                if (serviceType == null) {
+                    throw new IllegalArgumentException("serviceName 和 serviceType 不能同时为空");
+                }
+                String simpleName = serviceType.getSimpleName();
+                return Character.toLowerCase(simpleName.charAt(0)) + simpleName.substring(1);
+            }
+
             return serviceName;
         }
 
@@ -333,6 +408,8 @@ public class SagaStateMachineGeneratorService {
     private static class StateNode {
         private String stateId;
         private String type;
+        private String serviceType;
+        private String actionClass;
         private String serviceName;
         private String serviceMethod;
         private String compensateState;
@@ -346,6 +423,7 @@ public class SagaStateMachineGeneratorService {
         private String errorCode;
         private String message;
         private RetryNode retryNode;
+        private List<String> parameterTypes;
 
         public StateNode(String stateId) {
             this.stateId = stateId;
@@ -353,6 +431,11 @@ public class SagaStateMachineGeneratorService {
 
         public StateNode setType(String type) {
             this.type = type;
+            return this;
+        }
+
+        public StateNode setActionClass(String actionClass) {
+            this.actionClass = actionClass;
             return this;
         }
 
@@ -421,6 +504,16 @@ public class SagaStateMachineGeneratorService {
             return this;
         }
 
+        public StateNode setServiceType(String serviceType) {
+            this.serviceType = serviceType;
+            return this;
+        }
+
+        public StateNode setParameterTypes(List<String> parameterTypes) {
+            this.parameterTypes = parameterTypes;
+            return this;
+        }
+
         public Map<String, Object> toMap() {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("Type", type);
@@ -452,6 +545,9 @@ public class SagaStateMachineGeneratorService {
                 retryMap.put("BackoffRate", retryNode.getBackoffRate());
                 map.put("Retry", Collections.singletonList(retryMap));
             }
+            if (serviceType != null) map.put("ServiceType", serviceType);
+            if (actionClass != null) map.put("ActionClass", actionClass);
+            if (parameterTypes != null) map.put("ParameterTypes", parameterTypes);
             return map;
         }
     }
@@ -582,6 +678,18 @@ public class SagaStateMachineGeneratorService {
         public String message;
     }
 
+    public static class ServiceA {
+        public FooOutputDTO doA(FooInputDTO input) {
+            return null;
+        }
+    }
+
+    public static class ServiceB {
+        public boolean doB(String param1,String param2,Map<String,String> param3) {
+            return false;
+        }
+    }
+
     // ===== main 测试 =====
     public static void main(String[] args) throws Exception {
         // ==== 示例1：顺序节点 A->B->C->D->E，E 为尾节点 ====
@@ -598,6 +706,23 @@ public class SagaStateMachineGeneratorService {
 
         String fooJson = "{ \"fooInput\":\"$.[a]\", \"throwException\":null, \"sleepTime\":null }";
         String barJson = "{ \"barInput\":\"$.[fooResult]\", \"throwException\":null, \"sleepTime\":null }";
+
+
+        // ==== 示例1：顺序节点 A->B->C->D->E，E 为尾节点 ====  方式2
+        List<Participant> seqParticipants_2 = Arrays.asList(
+                Participant.builder(ServiceA.class, "doA", FooInputDTO.class).build(),
+                Participant.builder(ServiceB.class, "doB", FooInputDTO.class).build(),
+                Participant.builder(FooInputDTO.class, "doC", FooInputDTO.class).build(),
+                Participant.builder(FooInputDTO.class, "doD", FooInputDTO.class).build(),
+                Participant.builder(FooInputDTO.class, "doE", FooInputDTO.class).isLastNode(true).build()
+        );
+        Map<String, Object> sm1_2 = generateStateMachine(seqParticipants_2, "SeqStateMachine_2");
+        File f1_2 = writeStateMachineToFile(sm1_2, "seq_state_machine_2");
+        System.out.println("顺序状态机生成: " + f1_2.getAbsolutePath());
+
+        String fooJson_2 = "{ \"fooInput\":\"$.[a]\", \"throwException\":null, \"sleepTime\":null }";
+        String barJson_2 = "{ \"barInput\":\"$.[fooResult]\", \"throwException\":null, \"sleepTime\":null }";
+
 
         // ==== 示例2：Choice 分支 ====
         //                        |--- B  -- B2  -- B3 -|
@@ -639,6 +764,7 @@ public class SagaStateMachineGeneratorService {
         // ==== 示例3：两步转账，布尔判断 ====
         List<Participant> participants3 = Arrays.asList(
                 Participant.builder("firstSagaAction", "amountMinus", FooInputDTO.class)
+                        //.serviceType(com.rpc.example.service.saga.service.FirstSagaAction.class)
                         .compensateMethod("compensateMinus")
                         .inputJson(fooJson)
                         .choices(Arrays.asList(
@@ -648,6 +774,7 @@ public class SagaStateMachineGeneratorService {
                         .defaultNext("Fail")
                         .build(),
                 Participant.builder("secondSagaAction", "amountAdd", BarInputDTO.class)
+                        //.serviceType(com.web.example.service.saga.SecondSagaAction.class)2`2
                         .compensateMethod("compensateAdd")
                         .inputJson(barJson)
                         .choices(Arrays.asList(

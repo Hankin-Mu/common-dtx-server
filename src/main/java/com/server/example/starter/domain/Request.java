@@ -1,4 +1,4 @@
-package com.example.starter.domain;
+package com.server.example.starter.domain;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;

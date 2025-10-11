@@ -1,3 +1,3 @@
-org.springframework.boot.autoconfigure.EnableAutoConfiguration=com.example.starter.config.DtxSagaServerAutoConfiguration
-org.springframework.boot.SpringApplicationRunListener=com.example.starter.listener.DtxSagaApplicationRunListener
-org.springframework.boot.context.properties.EnableConfigurationProperties=com.example.starter.properties.DtxSagaServerProperties
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=com.server.example.starter.config.DtxSagaServerAutoConfiguration
+org.springframework.boot.SpringApplicationRunListener=com.server.example.starter.listener.DtxSagaApplicationRunListener
+org.springframework.boot.context.properties.EnableConfigurationProperties=com.server.example.starter.properties.DtxSagaServerProperties

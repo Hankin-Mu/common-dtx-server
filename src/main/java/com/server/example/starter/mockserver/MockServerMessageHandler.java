@@ -1,4 +1,4 @@
-package com.example.starter.mockserver;
+package com.server.example.starter.mockserver;
 
 import com.alipay.dtx.common.constants.BusinessActivityState;
 import com.alipay.dtx.common.constants.Constants;

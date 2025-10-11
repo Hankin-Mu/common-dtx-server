@@ -1,15 +1,17 @@
-package com.example.starter.config;
+package com.server.example.starter.config;
 
 import com.alipay.dtx.client.saga.config.DtxSagaStateMachineConfig;
 import com.alipay.sofa.dtx.client.aop.ComponentScanner;
-import com.example.starter.properties.DtxSagaServerProperties;
-import com.example.starter.service.SagaInvokeService;
-import com.example.starter.service.SagaTableInitializerService;
-import com.example.starter.service.impl.SagaInvokeServiceImpl;
+import com.server.example.starter.properties.DtxSagaServerProperties;
+import com.server.example.starter.service.SagaAwareServiceInvoker;
+import com.server.example.starter.service.SagaInvokeService;
+import com.server.example.starter.service.SagaTableInitializerService;
+import com.server.example.starter.service.impl.SagaInvokeServiceImpl;
+import com.server.example.starter.temp.SagaStoreDaoImpl;
 import io.seata.saga.engine.StateMachineEngine;
 import io.seata.saga.engine.impl.ProcessCtrlStateMachineEngine;
+import io.seata.saga.engine.invoker.ServiceInvokerManager;
 import io.seata.saga.rm.StateMachineEngineHolder;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -19,6 +21,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.core.io.support.ResourcePatternResolver;
@@ -33,7 +36,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 @Configuration
 @ConditionalOnClass({DataSource.class})
 @ConditionalOnBean({DataSource.class})
-@ComponentScan("com.example.starter")
+@ComponentScan("com.server.example.starter")
 @EnableConfigurationProperties(DtxSagaServerProperties.class)
 @ConditionalOnProperty(prefix = "s3c.dtx.saga.server", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class DtxSagaServerAutoConfiguration {
@@ -75,8 +78,9 @@ public class DtxSagaServerAutoConfiguration {
     }
 
     @Bean
+    @DependsOn("dtxDataSource")  // 指定依赖 DataSource
     @ConditionalOnMissingBean
-    public DtxSagaStateMachineConfig dtxSagaStateMachineConfig(DataSource dataSource, ThreadPoolExecutor threadPoolExecutor) throws IOException {
+    public DtxSagaStateMachineConfig dtxSagaStateMachineConfig(@Qualifier("dtxDataSource") DataSource dataSource, ThreadPoolExecutor threadPoolExecutor) throws IOException {
         ResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
         Resource[] resources = resolver.getResources("classpath:statelang/*.json");
 
@@ -92,9 +96,21 @@ public class DtxSagaServerAutoConfiguration {
 
     @Bean("stateMachineEngine")
     @ConditionalOnMissingBean
-    public ProcessCtrlStateMachineEngine processCtrlStateMachineEngine(DtxSagaStateMachineConfig dtxSagaStateMachineConfig) throws IOException {
+    public ProcessCtrlStateMachineEngine processCtrlStateMachineEngine(DtxSagaStateMachineConfig dtxSagaStateMachineConfig, ThreadPoolExecutor threadPoolExecutor) throws IOException {
         ProcessCtrlStateMachineEngine processCtrlStateMachineEngine = new ProcessCtrlStateMachineEngine();
         processCtrlStateMachineEngine.setStateMachineConfig(dtxSagaStateMachineConfig);
+
+        //用于实现SAGA对于参与者服务的本地调用和远程范化调用
+        // TODO: 2025/10/8 范化调用，待实现
+        ServiceInvokerManager invokerManager = dtxSagaStateMachineConfig.getServiceInvokerManager();
+        if (invokerManager == null) {
+            invokerManager = new ServiceInvokerManager();
+        }
+
+        SagaAwareServiceInvoker awareServiceInvoker = new SagaAwareServiceInvoker((dtxSagaStateMachineConfig.getApplicationContext()));
+        awareServiceInvoker.setThreadPoolExecutor(threadPoolExecutor);
+        invokerManager.putServiceInvoker("genericInvoke", awareServiceInvoker);
+        dtxSagaStateMachineConfig.setServiceInvokerManager(invokerManager);
 
         return processCtrlStateMachineEngine;
     }
@@ -116,7 +132,13 @@ public class DtxSagaServerAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public SagaTableInitializerService sagaTableInitializerService(DataSource dataSource, DtxSagaServerProperties dtxSagaServerProperties) {
+    public SagaTableInitializerService sagaTableInitializerService(@Qualifier("dtxDataSource") DataSource dataSource, DtxSagaServerProperties dtxSagaServerProperties) {
         return new SagaTableInitializerService(dataSource,dtxSagaServerProperties);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SagaStoreDaoImpl sagaStoreDaoImpl(@Qualifier("dtxDataSource") DataSource dataSource) {
+        return new SagaStoreDaoImpl(dataSource);
     }
 }

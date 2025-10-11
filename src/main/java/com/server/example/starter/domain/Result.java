@@ -1,4 +1,4 @@
-package com.example.starter.domain;
+package com.server.example.starter.domain;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -25,13 +25,13 @@ public class Result<T> implements Serializable {
 
     private T rt;
 
-    public String toString(){
-        StringBuilder builder = new StringBuilder();
-        builder.append("isSuccess = "+isSuccess);
-        builder.append("msg = "+msg);
-        builder.append("code = "+code);
-        builder.append("rt = "+ rt == null ? "" : rt.toString());
-
-        return builder.toString();
+    @Override
+    public String toString() {
+        return "Result{" +
+                "isSuccess=" + isSuccess +
+                ", msg='" + (msg == null ? "" : msg) + '\'' +
+                ", code='" + (code == null ? "" : code) + '\'' +
+                ", rt=" + (rt == null ? "" : rt.toString()) +
+                '}';
     }
 }
