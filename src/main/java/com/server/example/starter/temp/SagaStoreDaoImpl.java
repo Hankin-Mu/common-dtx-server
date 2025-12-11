@@ -30,6 +30,10 @@ public class SagaStoreDaoImpl extends AbstractStore {
             "compensation_status,is_running,gmt_updated,start_params,end_params,excep FROM dtx_state_machine_inst WHERE id = ?";
     private static final String EXCP_SQL = "SELECT id,machine_inst_id,name,type,business_key,status,gmt_started,gmt_end,service_name,service_method,service_type," +
             "is_for_update,state_id_compensated_for,state_id_retried_for,input_params,output_params,excep FROM dtx_state_inst WHERE machine_inst_id = ?";
+    private static final String EXCEP_ACTIVITY_SQL = "SELECT id,machine_id,tenant_id,parent_id,business_key,gmt_started,gmt_end,status," +
+            "compensation_status,is_running,gmt_updated,start_params,end_params,excep " +
+            "FROM dtx_state_machine_inst WHERE status != 'SU' AND compensation_status != 'SU' AND gmt_started < ?";
+
 
     private static final String STATE_DEF_SQL = "SELECT id,name,tenant_id,app_name,type,comment_,ver,gmt_create,status,content,recover_strategy from dtx_state_machine_def where id = ?";
 
@@ -216,5 +220,38 @@ public class SagaStoreDaoImpl extends AbstractStore {
             }
         });
 
+    }
+
+    public List<StateMachineInstance> queryExcepActivity(long timeoutMilliseconds) {
+
+        return this.selectList(EXCEP_ACTIVITY_SQL, new ResultSetToObject<StateMachineInstance>() {
+            @Override
+            public StateMachineInstanceImpl toObject(ResultSet resultSet) throws SQLException {
+                StateMachineInstanceImpl stateMachineInstance = new StateMachineInstanceImpl();
+
+                stateMachineInstance.setId(resultSet.getString("id"));
+                stateMachineInstance.setMachineId(resultSet.getString("machine_id"));
+                stateMachineInstance.setTenantId(resultSet.getString("tenant_id"));
+                stateMachineInstance.setParentId(resultSet.getString("parent_id"));
+                stateMachineInstance.setBusinessKey(resultSet.getString("business_key"));
+                stateMachineInstance.setGmtStarted(resultSet.getTimestamp("gmt_started"));
+                stateMachineInstance.setGmtEnd(resultSet.getTimestamp("gmt_end"));
+                stateMachineInstance.setStatus(ExecutionStatus.valueOf(resultSet.getString("status")));
+
+                String compensationStatusName = resultSet.getString("compensation_status");
+                if (StringUtils.hasLength(compensationStatusName)) {
+                    stateMachineInstance.setCompensationStatus(ExecutionStatus.valueOf(compensationStatusName));
+                }
+                stateMachineInstance.setRunning(resultSet.getBoolean("is_running"));
+                stateMachineInstance.setGmtUpdated(resultSet.getTimestamp("gmt_updated"));
+
+                if (resultSet.getMetaData().getColumnCount() > 11) {
+                    stateMachineInstance.setSerializedStartParams(resultSet.getString("start_params"));
+                    stateMachineInstance.setSerializedEndParams(resultSet.getString("end_params"));
+                    stateMachineInstance.setSerializedException(resultSet.getBytes("excep"));
+                }
+                return stateMachineInstance;
+            }
+        }, new Date(timeoutMilliseconds));
     }
 }

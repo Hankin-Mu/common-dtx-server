@@ -1,9 +1,14 @@
 package com.server.example.starter.service;
 
 import com.alipay.sofa.rpc.api.GenericService;
+import com.alipay.sofa.rpc.bootstrap.ConsumerBootstrap;
+import com.alipay.sofa.rpc.bootstrap.ProviderBootstrap;
 import com.alipay.sofa.rpc.config.ConsumerConfig;
+import com.alipay.sofa.rpc.config.ProviderConfig;
 import com.alipay.sofa.rpc.config.RegistryConfig;
+import com.alipay.sofa.rpc.context.RpcRuntimeContext;
 import com.server.example.starter.sys.ServiceNameManager;
+import com.server.example.starter.util.SagaContextHolder;
 import io.seata.saga.engine.exception.EngineExecutionException;
 import io.seata.saga.engine.invoker.impl.SpringBeanServiceInvoker;
 import io.seata.saga.statelang.domain.impl.ServiceTaskStateImpl;
@@ -74,9 +79,10 @@ public class SagaAwareServiceInvoker extends SpringBeanServiceInvoker {
                         .setProtocol("bolt")
                         .setTimeout(30000)
                         .setGeneric(true)
-                        .setRegistry(new RegistryConfig()
-                            .setAddress("192.168.222.135:2181")
-                            .setProtocol("zookeeper"))
+                        .setDirectUrl("127.0.0.1:12201")   //test
+//                        .setRegistry(new RegistryConfig()
+//                            .setAddress("192.168.222.135:2181")
+//                            .setProtocol("zookeeper"))
                         ;
                 return cfg.refer();
             });
@@ -85,10 +91,18 @@ public class SagaAwareServiceInvoker extends SpringBeanServiceInvoker {
             String[] paramTypes = new String[state.getParameterTypes().size()];
             for (int i = 0; i < paramTypes.length; i++) {
                 paramTypes[i] = state.getParameterTypes().get(i);
+                SagaContextHolder.put(serviceClass.getName(), Map.of(
+                        paramTypes[i], input[i]
+                ));
             }
 
             Object result = invokeService.$genericInvoke(state.getServiceMethod(), paramTypes, input);
-            logger.info("Saga generic RPC invoke success: {}.{}()", state.getServiceName(), state.getServiceMethod());
+            logger.info("Saga generic RPC invoke success: {}.{}(); result={}", state.getServiceName(), state.getServiceMethod(),result.toString());
+
+            SagaContextHolder.put(serviceClass.getName(), Map.of(serviceClass.getName(), Map.of(
+                    "result", result
+            )));
+
             return result;
         } catch (Throwable t) {
             logger.error("Saga generic RPC invoke failed: {}.{}()",  state.getServiceName(), state.getServiceMethod(), t);

@@ -47,7 +47,7 @@ public class SagaInvokeServiceImpl implements SagaInvokeService {
         try {
             logger.info("server端开始saga调用，入参【{}】,【{}】", request, clazz);
 
-            String businessKey = UUID.randomUUID().toString().replaceAll("-", "");
+            String businessKey = (String) request.get("businessKey");
 
             String stateMachineName = request.get("stateMachine") != null ? (String) request.get("stateMachine") : clazz+"_saga_statelang.json";
             ObjectMapper mapper = new ObjectMapper();
@@ -60,13 +60,19 @@ public class SagaInvokeServiceImpl implements SagaInvokeService {
                     && inst.getCompensationStatus() == null) {
                 //正向状态为成功, 补偿状态为空（没为触发回滚），则交易成功
                 result.setSuccess(true);
+                result.setRt(inst.getContext());
                 result.setMsg("已成功执行过");
-            } else {
+            } else if(ExecutionStatus.SU.equals(inst.getCompensationStatus())){
+                result.setSuccess(true);
+                result.setRt(inst.getContext());
+                result.setMsg("回滚已成功执行过");
+            }else {
                 //如果执行到了Fail节点会有errorCode和errorMessage
                 String errorCode = (String) inst.getContext().get(DomainConstants.VAR_NAME_STATEMACHINE_ERROR_CODE);
                 String errorMessage = (String) inst.getContext().get(DomainConstants.VAR_NAME_STATEMACHINE_ERROR_MSG);
                 logger.info("ErrorCode:" + errorCode + ", ErrorMsg:" + errorMessage + ", exception: " + inst.getException());
                 result.setSuccess(false);
+                result.setRt(inst.getContext());
                 result.setMsg("ErrorCode:" + errorCode + ", ErrorMsg:" + errorMessage + ", exception: " + inst.getException());
             }
 

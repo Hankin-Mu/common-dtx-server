@@ -1,13 +1,16 @@
 package com.server.example.starter.config;
 
 import com.alipay.dtx.client.saga.config.DtxSagaStateMachineConfig;
+import com.alipay.sofa.common.utils.StringUtil;
 import com.alipay.sofa.dtx.client.aop.ComponentScanner;
 import com.server.example.starter.properties.DtxSagaServerProperties;
 import com.server.example.starter.service.SagaAwareServiceInvoker;
 import com.server.example.starter.service.SagaInvokeService;
 import com.server.example.starter.service.SagaTableInitializerService;
 import com.server.example.starter.service.impl.SagaInvokeServiceImpl;
+import com.server.example.starter.temp.SagaRecoveryManagerService;
 import com.server.example.starter.temp.SagaStoreDaoImpl;
+import com.server.example.starter.util.RedisDistributedLock;
 import io.seata.saga.engine.StateMachineEngine;
 import io.seata.saga.engine.impl.ProcessCtrlStateMachineEngine;
 import io.seata.saga.engine.invoker.ServiceInvokerManager;
@@ -25,6 +28,8 @@ import org.springframework.context.annotation.DependsOn;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.core.io.support.ResourcePatternResolver;
+import redis.clients.jedis.Jedis;
+import redis.clients.jedis.JedisPool;
 
 import javax.sql.DataSource;
 import java.io.IOException;
@@ -140,5 +145,36 @@ public class DtxSagaServerAutoConfiguration {
     @ConditionalOnMissingBean
     public SagaStoreDaoImpl sagaStoreDaoImpl(@Qualifier("dtxDataSource") DataSource dataSource) {
         return new SagaStoreDaoImpl(dataSource);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SagaRecoveryManagerService sagaRecoveryManagerService(DtxSagaServerProperties dtxSagaServerProperties,
+                                                                 StateMachineEngine stateMachineEngine,
+                                                                 SagaStoreDaoImpl sagaStoreDaoImpl,
+                                                                 RedisDistributedLock redisDistributedLock) {
+        return new SagaRecoveryManagerService(dtxSagaServerProperties, stateMachineEngine, sagaStoreDaoImpl, redisDistributedLock);
+    }
+
+    @Bean
+    public JedisPool jedisPool(DtxSagaServerProperties dtxSagaServerProperties){
+        if(!StringUtil.isEmpty(dtxSagaServerProperties.getRedisHost())){
+            String[] hostPort = dtxSagaServerProperties.getRedisHost().split(":");
+            String host = hostPort[0];
+            int port = 6379; // 默认端口
+            if(hostPort.length > 1){
+                port = Integer.parseInt(hostPort[1]);
+            }
+            return new JedisPool(host, port);
+        } else{
+            throw new IllegalArgumentException("Redis host is not configured properly in DtxSagaServerProperties.");
+        }
+    }
+
+    @Bean
+    @DependsOn("jedisPool")
+    @ConditionalOnMissingBean
+    public RedisDistributedLock redisDistributedLock(JedisPool jedisPool,DtxSagaServerProperties dtxSagaServerProperties){
+        return new RedisDistributedLock(jedisPool,dtxSagaServerProperties);
     }
 }

@@ -2,6 +2,7 @@ package com.server.example.starter.temp;
 
 import com.alipay.dtx.common.util.CollectionUtil;
 import com.server.example.starter.properties.DtxSagaServerProperties;
+import com.server.example.starter.util.RedisDistributedLock;
 import io.seata.saga.engine.StateMachineEngine;
 import io.seata.saga.statelang.domain.*;
 import org.slf4j.Logger;
@@ -26,7 +27,6 @@ import java.util.stream.Collectors;
  * - getRecoveryTimeoutMillis()      : 事务被认为超时的阈值 ms（用于检测长时间运行）
  * - getRecoveryCandidateWindowMillis(): 最近多早之前创建的事务才被认为是候选（可选）
  */
-@Component
 public class SagaRecoveryManagerService implements ApplicationListener<ApplicationReadyEvent> {
 
     private static final Logger logger = LoggerFactory.getLogger(SagaRecoveryManagerService.class);
@@ -34,6 +34,8 @@ public class SagaRecoveryManagerService implements ApplicationListener<Applicati
     private final DtxSagaServerProperties properties;
     private final StateMachineEngine stateMachineEngine;
     private final SagaStoreDaoImpl sagaStoreDao;
+
+    private final RedisDistributedLock redisDistributedLock;
 
     /** 扫描调度器（单线程） */
     private ScheduledExecutorService recoveryScheduler;
@@ -51,10 +53,12 @@ public class SagaRecoveryManagerService implements ApplicationListener<Applicati
 
     public SagaRecoveryManagerService(DtxSagaServerProperties properties,
                                       StateMachineEngine stateMachineEngine,
-                                      SagaStoreDaoImpl sagaStoreDao) {
+                                      SagaStoreDaoImpl sagaStoreDao,
+                                      RedisDistributedLock redisDistributedLock) {
         this.properties = Objects.requireNonNull(properties);
         this.stateMachineEngine = Objects.requireNonNull(stateMachineEngine);
         this.sagaStoreDao = Objects.requireNonNull(sagaStoreDao);
+        this.redisDistributedLock = Objects.requireNonNull(redisDistributedLock);
     }
 
     @Override
@@ -143,11 +147,18 @@ public class SagaRecoveryManagerService implements ApplicationListener<Applicati
                 }
 
                 try {
-                    // 使用独立的恢复执行线程池
-                    recoveryExecutor.execute(() -> startTransactionRecovery(txId));
+                    if(redisDistributedLock.tryLock(txId, properties.getRedisLockExpireTimeMillis())) {
+                        logger.info("Acquired recovery lock for transaction {}", txId);
+                        // 使用独立的恢复执行线程池
+                        recoveryExecutor.execute(() -> startTransactionRecovery(txId));
+                    } else {
+                        logger.info("Could not acquire recovery lock for transaction {}, skipping", txId);
+                    }
                 } catch (RejectedExecutionException rex) {
                     logger.warn("Recovery executor rejected task for txId {}", txId);
                     updateRecoveryInfo(txId, "PENDING", "Rejected by executor");
+                }finally {
+                    redisDistributedLock.unlock(txId);
                 }
             }
         } catch (Exception e) {
@@ -158,9 +169,7 @@ public class SagaRecoveryManagerService implements ApplicationListener<Applicati
     /**
      * 从数据库查询需要恢复的事务
      * <p>
-     * - 查询思路（示例实现）：
-     * 1. 在 dtx_state_machine_inst 中：is_running = 1 且 gmt_started 早于 now - recoveryTimeoutMillis
-     * 2. 或者 dtx_state_inst 中存在某些分支状态为 RU/FA 且超时的记录
+     * 在 dtx_state_machine_inst 中：status != SU and compensation_status != SU
      * <p>
      * 注意：下面的 SQL 只是示例，你可以根据实际表结构、字段和业务调整。
      */
@@ -171,17 +180,11 @@ public class SagaRecoveryManagerService implements ApplicationListener<Applicati
             long cutoff = nowMillis - timeoutMillis;
 
             // 查询 1: state machine instance 标记为正在运行且开始时间超过超时阈值
-            List<StateMachineInstance> activityRunningList = sagaStoreDao.queryActivityRunningList(cutoff);
-
-            // 查询 2: state instance 中存在运行/失败且开始时间超过阈值的 machine_inst_id
-            List<StateInstance> stateInstances = sagaStoreDao.queryExcpStateInstance(cutoff);
-
+            List<StateMachineInstance> activityRunningList = sagaStoreDao.queryExcepActivity(cutoff);
 
             Set<String> combined = new LinkedHashSet<>();
             if (!CollectionUtil.isEmpty(activityRunningList))
                 combined.addAll(activityRunningList.stream().map(StateMachineInstance::getId).collect(Collectors.toSet()));
-            if (!CollectionUtil.isEmpty(stateInstances))
-                combined.addAll(stateInstances.stream().map(StateInstance::getMachineInstanceId).collect(Collectors.toSet()));
 
             // 过滤短期内刚启动的（可选）
             long candidateWindow = properties.getRecoveryCandidateWindowMillis() > 0 ? properties.getRecoveryCandidateWindowMillis() : 0L;

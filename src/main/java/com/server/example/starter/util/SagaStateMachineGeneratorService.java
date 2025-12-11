@@ -1,22 +1,34 @@
 package com.server.example.starter.util;
 
-import com.alipay.dtx.common.util.CollectionUtil;
 import com.alipay.sofa.common.utils.StringUtil;
+import com.fasterxml.jackson.core.util.DefaultIndenter;
+import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.lang.reflect.*;
+import java.math.BigDecimal;
 import java.net.URL;
 import java.nio.file.Paths;
 import java.util.*;
 
 /**
  * @author muhai
- * @version 1.9
+ * @version 2.2.2
  * @Class: SagaStateMachineGeneratorService
- * @description: 支持尾节点标记、动态Choice条件、单个Retry节点，并根据DTO字段自动生成Input/Output映射的状态机生成器
- * @date 2025/8/27
+ * @description: 状态机生成器，v2.2.1 目标：
+ * - Input 支持：顶层简单字段单独、顶层复杂对象按字段分组（group）呈现；
+ * - ParameterTypes 顺序与 Input 中参数对应（简单字段按类型，复杂嵌套对象按类名作为单一参数）；
+ * - 支持父类字段、Choice、Retry、补偿；
+ * 支持非标准 SAGA 任务:
+ *      正向顺序：所有节点
+ *      反向补偿：仅包含有补偿方法的节点
+ * @date 2025/10/16 (adjusted)
  */
 public class SagaStateMachineGeneratorService {
+    private static final Logger LOG = LoggerFactory.getLogger(SagaStateMachineGeneratorService.class);
 
     public static Map<String, Object> generateStateMachine(List<Participant> participants, String name) throws ClassNotFoundException {
         Objects.requireNonNull(participants, "participants 不能为空");
@@ -25,7 +37,7 @@ public class SagaStateMachineGeneratorService {
 
         Map<String, Object> stateMachine = new LinkedHashMap<>();
         stateMachine.put("Name", name);
-        stateMachine.put("Comment", "自动生成状态机");
+        stateMachine.put("Comment", "自动生成状态机（支持非标准 SAGA 节点）");
         stateMachine.put("StartState", participants.get(0).getServiceName());
         stateMachine.put("Version", "0.0.1");
 
@@ -34,47 +46,51 @@ public class SagaStateMachineGeneratorService {
         for (int i = 0; i < participants.size(); i++) {
             Participant p = participants.get(i);
             String stateName = p.getServiceName();
-            String compensateStateName = getCompensateStateName(stateName);
+            String compensateStateName = "compensate" + capitalize(stateName);
 
-            // Input
-            List<Map<String, Object>> inputList = convertDtoInputToListMap(p.getInputDtoType());
-            // Output (直接使用 节点名+Result : $.#root)
+            // ======================= 获取接口方法参数名 =======================
+            String paramName = "arg0"; // 默认
+            if (p.getServiceType() != null) {
+                Method method = Arrays.stream(p.getServiceType().getDeclaredMethods())
+                        .filter(m -> m.getName().equals(p.getServiceMethod()))
+                        .findFirst().orElse(null);
+                if (method != null && method.getParameterCount() > 0) {
+                    paramName = method.getParameters()[0].getName();
+                }
+            }
+
+            // ======================= 生成 Input 与 ParameterTypes =======================
+            InputAndTypes it = convertDtoToInputAndTypesV3(p.getInputDtoType(), paramName);
+
+            // Output
             Map<String, String> outputMap = buildOutputMap(stateName);
+
+            Class serviceType = p.serviceType;
 
             // 正常节点
             StateNode normalStateNode = new StateNode(stateName)
                     .setType("ServiceTask")
                     .setServiceName(p.getServiceName())
                     .setServiceMethod(p.getServiceMethod())
-                    .setInput(inputList)
+                    .setInput(it.inputList)
                     .setOutput(outputMap)
-                    .setStatus(buildStatusMapFromOutput(outputMap))
-                    // 与官方文档对齐：捕获所有 Throwable 触发补偿流
-                    .setCatch(Collections.singletonList(
-                            new CatchNode(Collections.singletonList("java.lang.Throwable"), "CompensationTrigger")
-                    ));
+                    .setStatus(buildStatusMapFromOutput(p.getServiceType(), p.getServiceMethod()))
+                    .setParameterTypes(it.paramTypes)
+                    .setCatch(Collections.singletonList(new CatchNode(Collections.singletonList("java.lang.Throwable"), "CompensationTrigger")));
 
             if (p.getServiceType() != null) {
-                normalStateNode.setServiceType("genericInvoke");
-                normalStateNode.setActionClass(p.getServiceType().getName());
-
-                List<String> paramTypes = ReflectUtil.getMethodNames(Class.forName(normalStateNode.actionClass), normalStateNode.serviceMethod);
-                if(CollectionUtil.isNotEmpty(paramTypes)) {
-                    normalStateNode.setParameterTypes(paramTypes);
-                }
+                normalStateNode.setServiceType("genericInvoke").setActionClass(p.getServiceType().getName());
             }
 
-            if (p.getCompensateMethod() != null && !p.getCompensateMethod().trim().isEmpty()) {
+            if (isCompensatable(p)) {
                 normalStateNode.setCompensateState(compensateStateName);
             } else {
                 // 自动生成默认补偿方法
-                normalStateNode.setCompensateState(compensateStateName);
+                //normalStateNode.setCompensateState(compensateStateName);
+                normalStateNode.setCompensateState(null); // 非标准 SAGA 节点，跳过反向补偿
             }
 
-            // Retry 节点
-            if (p.getRetryNode() != null) {
-                normalStateNode.setRetry(p.getRetryNode());
-            }
+            if (p.getRetryNode() != null) normalStateNode.setRetry(p.getRetryNode());
 
             // 路由
             if (p.isLastNode()) {
@@ -108,33 +124,31 @@ public class SagaStateMachineGeneratorService {
             states.put(stateName, normalStateNode);
 
             // 补偿节点：Input/Output 与正常节点保持一致
-            String compensateMethod = p.getCompensateMethod();
-            if (compensateMethod == null || compensateMethod.trim().isEmpty()) {
-                compensateMethod = "compensate" + capitalize(p.getServiceMethod());
-            }
-            StateNode compensateNode = new StateNode(compensateStateName)
-                    .setType("ServiceTask")
-                    .setServiceName(p.getServiceName())
-                    .setServiceMethod(compensateMethod)
-                    .setInput(convertDtoInputToListMap(p.getInputDtoType()))
-                    .setOutput(buildOutputMap(stateName));
-
-            if (!StringUtil.isEmpty(normalStateNode.serviceType)) {
-                compensateNode.setServiceType("genericInvoke");
-                compensateNode.setActionClass(normalStateNode.actionClass);
-
-                List<String> paramTypes = ReflectUtil.getMethodNames(Class.forName(compensateNode.actionClass), compensateNode.serviceMethod);
-                if(CollectionUtil.isNotEmpty(paramTypes)) {
-                    compensateNode.setParameterTypes(paramTypes);
+            if (isCompensatable(p)) {
+                String compensateMethod = p.getCompensateMethod();
+                if (compensateMethod == null || compensateMethod.trim().isEmpty()) {
+                    compensateMethod = findCompensateMethodName(serviceType, p.getServiceMethod());
                 }
-            }
+                StateNode compensateNode = new StateNode(compensateStateName)
+                        .setType("ServiceTask")
+                        .setServiceName(p.getServiceName())
+                        .setServiceMethod(compensateMethod)
+                        .setInput(it.inputList)
+                        .setOutput(outputMap)
+                        .setParameterTypes(it.paramTypes);
 
-            // 补偿节点继承 Retry 策略
-            if (p.getRetryNode() != null) {
-                compensateNode.setRetry(p.getRetryNode());
-            }
+                if (!StringUtil.isEmpty(normalStateNode.serviceType)) {
+                    compensateNode.setServiceType("genericInvoke");
+                    compensateNode.setActionClass(normalStateNode.actionClass);
+                }
 
-            states.put(compensateStateName, compensateNode);
+                // 补偿节点继承 Retry 策略
+                if (p.getRetryNode() != null) {
+                    compensateNode.setRetry(p.getRetryNode());
+                }
+
+                states.put(compensateStateName, compensateNode);
+            }
         }
 
         // 终态节点（与官方示例一致）
@@ -150,46 +164,216 @@ public class SagaStateMachineGeneratorService {
         return stateMachine;
     }
 
-    private static Map<String, String> buildStatusMapFromOutput(Map<String, String> outputMap) {
-        Map<String, String> statusMap = new LinkedHashMap<>();
-        if (outputMap == null || outputMap.isEmpty()) {
-            // 没有输出，默认只捕获异常
-            statusMap.put("$Exception{java.lang.Throwable}", "UN");
-            return statusMap;
+    /** 判断节点是否有补偿方法 */
+    private static boolean isCompensatable(Participant p) {
+        if (p == null) return false;
+        if (!StringUtil.isEmpty(p.getCompensateMethod())) return true;
+        if (p.getServiceType() == null || StringUtil.isEmpty(p.getServiceMethod())) return false;
+        Method[] methods = p.getServiceType().getMethods();
+        String expected = "compensate" + capitalize(p.getServiceMethod());
+        for (Method m : methods) {
+            if (m.getName().equalsIgnoreCase(expected)) return true;
         }
-
-        String outputKey = outputMap.keySet().iterator().next(); // 取第一个 Output key
-        // 针对 success 字段判断
-        statusMap.put("$.[" + outputKey + "][success] == true", "SU");
-        statusMap.put("$.[" + outputKey + "][success] != true", "FA");
-        // 捕获异常
-        statusMap.put("$Exception{java.lang.Throwable}", "UN");
-
-        return statusMap;
+        for (Method m : methods) {
+            if (m.getName().toLowerCase().contains("compensate")) return true;
+        }
+        return false;
     }
 
-    private static List<Map<String, Object>> convertDtoInputToListMap(Class<?> dtoType) {
-        try {
-            // 只保留 DTO 定义字段
-            Map<String, Object> map = new LinkedHashMap<>();
-            for (java.lang.reflect.Field field : dtoType.getDeclaredFields()) {
-                map.put(field.getName(), "$.[" + field.getName() + "]");
+    /**
+     * 自动查找补偿方法名：优先匹配 "compensate" + 原方法名；
+     * 若找不到，则返回类中第一个包含 "compensate" 的方法；
+     * 若仍找不到，则返回默认拼接的形式。
+     */
+    private static String findCompensateMethodName(Class<?> serviceClass, String originMethod) {
+        if (serviceClass == null || StringUtil.isEmpty(originMethod)) {
+            return "compensate" + StringUtil.capitalize(originMethod);
+        }
+
+        Method[] methods = serviceClass.getMethods();
+        // 1. 优先匹配精准对应方法名（compensate + 原方法名）
+        String expected = "compensate" + StringUtil.capitalize(originMethod);
+        for (Method m : methods) {
+            if (m.getName().equalsIgnoreCase(expected)) {
+                return m.getName();
             }
-            return Collections.singletonList(map);
-        } catch (Exception e) {
-            throw new RuntimeException("DTO 输入转换失败: " + dtoType.getName(), e);
         }
+
+        // 2. 若找不到精准匹配，尝试匹配任意包含 compensate 的方法
+        for (Method m : methods) {
+            if (m.getName().toLowerCase().contains("compensate")) {
+                return m.getName();
+            }
+        }
+
+        // 3. 兜底默认拼接
+        return expected;
     }
 
-    // === 调整后的逻辑：统一输出为 { stateName + "Result" : "$.#root" }
+
+    /**
+     * 将 DTO 或简单类型转换为 Saga 状态机定义的 Input / ParameterTypes。
+     *
+     * 说明：
+     * - paramName 为空时，会自动使用 dtoClass 简化名的首字母小写形式（如 RequestA → requestA）
+     */
+    private static InputAndTypes convertDtoToInputAndTypesV3(Class<?> dtoClass, String paramName) {
+        InputAndTypes result = new InputAndTypes();
+        if (dtoClass == null) {
+            return result;
+        }
+
+        // ⚙️ 若方法参数名为空，则使用类型名首字母小写作为变量名（RequestA → requestA）
+        String actualParamName = (paramName != null && !paramName.isEmpty())
+                ? paramName
+                : lowerFirst(dtoClass.getSimpleName());
+
+        if (isSimpleField(dtoClass)) {
+            // 🔸简单类型 => 原逻辑
+            String fieldPath = "$.[" + actualParamName + "]";
+            result.inputList.add(fieldPath);
+            result.paramTypes.add(ReflectUtil.getWrapperOrTypeName(dtoClass));
+            return result;
+        }
+
+        // 🔹复杂对象（如 RequestA） => 嵌套结构生成
+        result.paramTypes.add(dtoClass.getName());
+        Map<String, Object> rootMap = buildInputMap(dtoClass, "$.[" + actualParamName + "]", actualParamName);
+        result.inputList.add(rootMap);
+
+        return result;
+    }
+
+    /**
+     * 递归构造 Input 的嵌套结构映射
+     */
+    private static Map<String, Object> buildInputMap(Class<?> clazz, String pathPrefix, String objectName) {
+        Map<String, Object> inputMap = new LinkedHashMap<>();
+
+        for (Field field : getAllFields(clazz)) {
+            field.setAccessible(true);
+            String fieldName = field.getName();
+            Class<?> fieldType = field.getType();
+
+            String fullPath = pathPrefix + "." + fieldName;
+
+            if (isSimpleField(fieldType)) {
+                inputMap.put(fieldName, fullPath);
+            } else if (Collection.class.isAssignableFrom(fieldType) || fieldType.isArray() || Map.class.isAssignableFrom(fieldType)) {
+                inputMap.put(fieldName, fullPath);
+            } else {
+                Map<String, Object> nestedMap = buildInputMap(fieldType, fullPath, fieldName);
+                inputMap.put(fieldName, nestedMap);
+            }
+        }
+
+        return inputMap;
+    }
+
+    /**
+     * 首字母小写
+     */
+    private static String lowerFirst(String name) {
+        if (name == null || name.isEmpty()) return name;
+        return Character.toLowerCase(name.charAt(0)) + name.substring(1);
+    }
+
+    /**
+     * 保存 Input / ParameterTypes 对应结构
+     */
+    private static class InputAndTypes {
+        List<Object> inputList = new ArrayList<>();    // 元素可以是 String 或 Map<String,List<String>>
+        List<String> paramTypes = new ArrayList<>();   // 与 inputList 中参数实际顺序一致（注意 Map group 内会产生多条 paramTypes）
+    }
+
+    /**
+     * 判断是否是基本类型 / 包装类型 / String / BigDecimal / Date / Enum / Number
+     */
+    private static boolean isSimpleField(Class<?> clazz) {
+        if (clazz == null) return false;
+        if (clazz.isPrimitive()) return true;
+        if (clazz.equals(String.class)) return true;
+        if (clazz.equals(BigDecimal.class)) return true;
+        if (Number.class.isAssignableFrom(clazz)) return true;
+        if (Date.class.isAssignableFrom(clazz)) return true;
+        if (clazz.isEnum()) return true;
+        if (clazz.equals(Boolean.class) || clazz.equals(Character.class)) return true;
+        return false;
+    }
+
+    /**
+     * 获取类的所有字段（包含父类字段），并过滤掉无业务意义字段
+     */
+    private static List<Field> getAllFields(Class<?> clazz) {
+        List<Field> fields = new ArrayList<>();
+        if (clazz == null || clazz == Object.class) return fields;
+
+        // 先把父类的字段加到列表（父类字段顺序先），再加当前类字段
+        Deque<Class<?>> stack = new ArrayDeque<>();
+        Class<?> current = clazz;
+        while (current != null && current != Object.class) {
+            stack.push(current);
+            current = current.getSuperclass();
+        }
+        // stack 中父类在底部，子类在顶部，pop 出来按从父类到子类
+        List<Class<?>> ordered = new ArrayList<>();
+        while (!stack.isEmpty()) ordered.add(stack.pop());
+
+        for (Class<?> c : ordered) {
+            for (Field f : c.getDeclaredFields()) {
+                if ("serialVersionUID".equals(f.getName())) continue;
+                if (Modifier.isStatic(f.getModifiers())) continue;
+                fields.add(f);
+            }
+        }
+        return fields;
+    }
+
     private static Map<String, String> buildOutputMap(String stateName) {
         Map<String, String> output = new LinkedHashMap<>();
         output.put(stateName + "Result", "$.#root");
         return output;
     }
 
-    private static String getCompensateStateName(String stateName) {
-        return "Compensate" + capitalize(stateName);
+    private static Map<String, String> buildStatusMapFromOutput(Class clazz, String methodName) {
+        Map<String, String> statusMap = new LinkedHashMap<>();
+        if (clazz == null || StringUtil.isEmpty(methodName)) {
+            LOG.info("buildStatusMapFromOutput 执行出错，class[{}],methodName[{}]", clazz, methodName);
+            throw new RuntimeException("构建状态机，执行buildStatusMapFromOutput 执行出错");
+        }
+
+        Method[] methods = clazz.getMethods();
+
+        Method method = Arrays.asList(methods).stream().filter(e -> {
+            if (e.getName().equals(methodName)) {
+                return true;
+            }
+            return false;
+        }).findAny().orElse(null);
+
+        if (method == null) {
+            LOG.error("生成状态机定义文件出错，没有找到方法！！！");
+            throw new RuntimeException("生成状态机定义文件出错，没有找到方法！！！");
+        }
+
+        Class respType = method.getReturnType();
+
+        // 判断是简单类型还是复杂类型
+        // 简单类型：#root == true / #root != true
+        // 复杂类型：#root.fields['isSuccess'] == true / != true
+        boolean isSimple = isSimpleField(respType);
+
+        if (isSimple) {
+            statusMap.put("$Exception{java.lang.Throwable}", "UN");
+            statusMap.put("#root == true", "SU");
+            statusMap.put("#root != true", "FA");
+        } else {
+            statusMap.put("#root.fields['isSuccess'] == true", "SU");
+            statusMap.put("#root.fields['isSuccess'] != true", "FA");
+            statusMap.put("$Exception{java.lang.Throwable}", "UN");
+        }
+
+        return statusMap;
     }
 
     private static String capitalize(String s) {
@@ -197,8 +381,14 @@ public class SagaStateMachineGeneratorService {
         return s.substring(0, 1).toUpperCase() + s.substring(1);
     }
 
+
     public static File writeStateMachineToFile(Map<String, Object> stateMachine, String fileName) throws Exception {
         ObjectMapper objectMapper = new ObjectMapper();
+        // 自定义 PrettyPrinter：数组和对象都换行缩进
+        DefaultPrettyPrinter prettyPrinter = new DefaultPrettyPrinter();
+        prettyPrinter.indentArraysWith(DefaultIndenter.SYSTEM_LINEFEED_INSTANCE);
+        prettyPrinter.indentObjectsWith(DefaultIndenter.SYSTEM_LINEFEED_INSTANCE);
+
         URL resourceUrl = SagaStateMachineGeneratorService.class.getClassLoader().getResource("");
         if (resourceUrl == null) throw new RuntimeException("无法定位资源目录");
         File classesDir = Paths.get(resourceUrl.toURI()).toFile();
@@ -208,8 +398,31 @@ public class SagaStateMachineGeneratorService {
             throw new RuntimeException("无法创建目录: " + resourceDir.getAbsolutePath());
         }
         File outputFile = new File(resourceDir, fileName + ".json");
-        objectMapper.writerWithDefaultPrettyPrinter().writeValue(outputFile, stateMachine);
+
+        // 使用自定义 PrettyPrinter 输出
+        objectMapper.writer(prettyPrinter).writeValue(outputFile, stateMachine);
         return outputFile;
+    }
+
+    // ===== ReflectUtil =====
+    public static class ReflectUtil {
+
+        // 改为 public，以便外层访问
+        public static String getWrapperOrTypeName(Class<?> type) {
+            if (type == null) return Object.class.getName();
+            if (type.isPrimitive()) {
+                if (type == boolean.class) return Boolean.class.getName();
+                if (type == byte.class) return Byte.class.getName();
+                if (type == char.class) return Character.class.getName();
+                if (type == short.class) return Short.class.getName();
+                if (type == int.class) return Integer.class.getName();
+                if (type == long.class) return Long.class.getName();
+                if (type == float.class) return Float.class.getName();
+                if (type == double.class) return Double.class.getName();
+                if (type == void.class) return Void.class.getName();
+            }
+            return type.getName();
+        }
     }
 
     // ===== 改成 Builder 模式 =====
@@ -222,7 +435,7 @@ public class SagaStateMachineGeneratorService {
         //反向方法
         private final String compensateMethod;
         private final String inputJson;
-        //服务入参类型
+        //服务入参类型（这里是“参数 holder”类：例如包含 name, CoplRequest 的类；也可直接传入 CoplRequest）
         private final Class<?> inputDtoType;
         private final Class<?> outputDtoType;
         //条件分支
@@ -413,7 +626,8 @@ public class SagaStateMachineGeneratorService {
         private String serviceName;
         private String serviceMethod;
         private String compensateState;
-        private List<Map<String, Object>> input;
+        // 修改：Input 可以包含 String 和 Map，所以使用 List<Object>
+        private List<Object> input;
         private Map<String, String> output;
         private Map<String, String> status;
         private List<CatchNode> catchNodes;
@@ -454,7 +668,7 @@ public class SagaStateMachineGeneratorService {
             return this;
         }
 
-        public StateNode setInput(List<Map<String, Object>> input) {
+        public StateNode setInput(List<Object> input) {
             this.input = input;
             return this;
         }
@@ -655,164 +869,5 @@ public class SagaStateMachineGeneratorService {
             // 默认按字符串处理
             return "'" + s.replace("'", "\\'") + "'";
         }
-    }
-
-    // ===== 示例 DTO =====
-    public static class FooInputDTO {
-        public String fooInput;
-        public String throwException;
-        public String sleepTime;
-        public boolean isOk;
-    }
-
-    public static class BarInputDTO {
-        public String barInput;
-        public String throwException;
-        public String sleepTime;
-        public boolean success;
-    }
-
-    public static class FooOutputDTO {
-        public boolean success;
-        public String code;
-        public String message;
-    }
-
-    public static class ServiceA {
-        public FooOutputDTO doA(FooInputDTO input) {
-            return null;
-        }
-    }
-
-    public static class ServiceB {
-        public boolean doB(String param1,String param2,Map<String,String> param3) {
-            return false;
-        }
-    }
-
-    // ===== main 测试 =====
-    public static void main(String[] args) throws Exception {
-        // ==== 示例1：顺序节点 A->B->C->D->E，E 为尾节点 ====
-        List<Participant> seqParticipants = Arrays.asList(
-                Participant.builder("A", "doA", FooInputDTO.class).build(),
-                Participant.builder("B", "doB", FooInputDTO.class).build(),
-                Participant.builder("C", "doC", FooInputDTO.class).build(),
-                Participant.builder("D", "doD", FooInputDTO.class).build(),
-                Participant.builder("E", "doE", FooInputDTO.class).isLastNode(true).build()
-        );
-        Map<String, Object> sm1 = generateStateMachine(seqParticipants, "SeqStateMachine");
-        File f1 = writeStateMachineToFile(sm1, "seq_state_machine");
-        System.out.println("顺序状态机生成: " + f1.getAbsolutePath());
-
-        String fooJson = "{ \"fooInput\":\"$.[a]\", \"throwException\":null, \"sleepTime\":null }";
-        String barJson = "{ \"barInput\":\"$.[fooResult]\", \"throwException\":null, \"sleepTime\":null }";
-
-
-        // ==== 示例1：顺序节点 A->B->C->D->E，E 为尾节点 ====  方式2
-        List<Participant> seqParticipants_2 = Arrays.asList(
-                Participant.builder(ServiceA.class, "doA", FooInputDTO.class).build(),
-                Participant.builder(ServiceB.class, "doB", FooInputDTO.class).build(),
-                Participant.builder(FooInputDTO.class, "doC", FooInputDTO.class).build(),
-                Participant.builder(FooInputDTO.class, "doD", FooInputDTO.class).build(),
-                Participant.builder(FooInputDTO.class, "doE", FooInputDTO.class).isLastNode(true).build()
-        );
-        Map<String, Object> sm1_2 = generateStateMachine(seqParticipants_2, "SeqStateMachine_2");
-        File f1_2 = writeStateMachineToFile(sm1_2, "seq_state_machine_2");
-        System.out.println("顺序状态机生成: " + f1_2.getAbsolutePath());
-
-        String fooJson_2 = "{ \"fooInput\":\"$.[a]\", \"throwException\":null, \"sleepTime\":null }";
-        String barJson_2 = "{ \"barInput\":\"$.[fooResult]\", \"throwException\":null, \"sleepTime\":null }";
-
-
-        // ==== 示例2：Choice 分支 ====
-        //                        |--- B  -- B2  -- B3 -|
-        //      A  --  choice   --                      |----END
-        //                        |--- C  -- C2  -- C3 -|
-        List<Participant> participants2 = Arrays.asList(
-                Participant.builder("A", "doA", FooInputDTO.class)
-                        .compensateMethod("compensateA")
-                        .inputJson(fooJson)
-                        .choices(Arrays.asList(
-                                new ChoiceNode("code", "1", "B", "fooResult"),
-                                new ChoiceNode("code", "2", "C", "fooResult")
-                        ))
-                        .defaultNext("Fail")
-                        .build(),
-                Participant.builder("B", "doB", BarInputDTO.class)
-                        .compensateMethod("compensateB")
-                        .inputJson(barJson)
-                        .build(),
-                Participant.builder("B2", "doB2", BarInputDTO.class)
-                        .inputJson(barJson)
-                        .build(),
-                Participant.builder("B3", "doB3", BarInputDTO.class)
-                        .inputJson(barJson)
-                        .isLastNode(true)
-                        .build(),
-                Participant.builder("C", "doC", FooInputDTO.class).inputJson(fooJson).build(),
-                Participant.builder("C2", "doC2", FooInputDTO.class).inputJson(fooJson).build(),
-                Participant.builder("C3", "doC3", FooInputDTO.class)
-                        .inputJson(fooJson)
-                        .isLastNode(true)
-                        .build()
-        );
-
-        Map<String, Object> stateMachine2 = generateStateMachine(participants2, "ChoiceStateMachine");
-        File generatedFile2 = writeStateMachineToFile(stateMachine2, "saga_choice_machine");
-        System.out.println("Saga状态机JSON已生成: " + generatedFile2.getAbsolutePath());
-
-        // ==== 示例3：两步转账，布尔判断 ====
-        List<Participant> participants3 = Arrays.asList(
-                Participant.builder("firstSagaAction", "amountMinus", FooInputDTO.class)
-                        //.serviceType(com.rpc.example.service.saga.service.FirstSagaAction.class)
-                        .compensateMethod("compensateMinus")
-                        .inputJson(fooJson)
-                        .choices(Arrays.asList(
-                                new ChoiceNode("true", "secondSagaAction", "amountMinusResult"),
-                                new ChoiceNode("false", "CompensationTrigger", "amountMinusResult")
-                        ))
-                        .defaultNext("Fail")
-                        .build(),
-                Participant.builder("secondSagaAction", "amountAdd", BarInputDTO.class)
-                        //.serviceType(com.web.example.service.saga.SecondSagaAction.class)2`2
-                        .compensateMethod("compensateAdd")
-                        .inputJson(barJson)
-                        .choices(Arrays.asList(
-                                new ChoiceNode("true", "Succeed", "amountAddResult"),
-                                new ChoiceNode("false", "CompensationTrigger", "amountAddResult")
-                        ))
-                        .defaultNext("Fail")
-                        .build()
-        );
-
-        Map<String, Object> stateMachine3 = generateStateMachine(participants3, "TransferStateMachine");
-        File generatedFile3 = writeStateMachineToFile(stateMachine3, "transfer_generate_machine");
-        System.out.println("Saga状态机JSON已生成: " + generatedFile3.getAbsolutePath());
-
-        // ==== 示例4：I&O 测试 ====
-        List<Participant> participants4 = Arrays.asList(
-                Participant.builder("A", "doA", FooInputDTO.class).inputJson(fooJson).build(),
-                Participant.builder("B", "doB", BarInputDTO.class).inputJson(barJson).build()
-        );
-        Map<String, Object> sm4 = generateStateMachine(participants4, "I&OTestStateMachine");
-        File f4 = writeStateMachineToFile(sm4, "test_i&o_machine");
-        System.out.println("状态机JSON生成: " + f4.getAbsolutePath());
-
-        // ==== 示例5：顺序节点 serviceA -> serviceB，每个节点都带 Retry ====
-        List<Participant> retryParticipants = Arrays.asList(
-                Participant.builder("serviceA", "doServiceA", FooInputDTO.class)
-                        .retryNode(new RetryNode(2, 3, 2.0)) // serviceA 重试策略：每 2 秒重试，最多 3 次，退避倍数 2.0
-                        .build(),
-
-                Participant.builder("serviceB", "doServiceB", BarInputDTO.class)
-                        .retryNode(new RetryNode(1, 5, 1.5)) // serviceB 重试策略：每 1 秒重试，最多 5 次，退避倍数 1.5
-                        .isLastNode(true) // 尾节点
-                        .build()
-        );
-
-        Map<String, Object> retryStateMachine = generateStateMachine(retryParticipants, "RetrySequenceStateMachine");
-        File retryFile = writeStateMachineToFile(retryStateMachine, "retry_sequence_machine");
-        System.out.println("示例5 顺序节点 + 各自 Retry 状态机JSON已生成: " + retryFile.getAbsolutePath());
-
     }
 }
