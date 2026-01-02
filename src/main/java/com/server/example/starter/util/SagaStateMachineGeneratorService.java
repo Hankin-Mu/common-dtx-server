@@ -870,4 +870,135 @@ public class SagaStateMachineGeneratorService {
             return "'" + s.replace("'", "\\'") + "'";
         }
     }
+
+    /**
+     * 生成状态机后，应用参数映射
+     */
+    public static void applyParamMapping(Map<String, Object> stateMachine, Map<String, Map<String, String>> mapping) {
+        if (stateMachine == null || mapping == null || mapping.isEmpty()) return;
+
+        Object statesObj = stateMachine.get("States");
+        if (!(statesObj instanceof Map)) {
+            throw new RuntimeException("stateMachine States 格式不正确");
+        }
+        Map<String, Object> states = (Map<String, Object>) statesObj;
+
+        // 遍历每个目标节点映射
+        for (Map.Entry<String, Map<String, String>> targetEntry : mapping.entrySet()) {
+            String targetNodeName = targetEntry.getKey();
+            Map<String, String> fieldMap = targetEntry.getValue();
+            Object targetNodeObj = states.get(targetNodeName);
+            if (!(targetNodeObj instanceof Map)) {
+                throw new RuntimeException("目标节点不存在: " + targetNodeName);
+            }
+            Map<String, Object> targetNode = (Map<String, Object>) targetNodeObj;
+
+            // 获取目标节点 Input
+            Object inputObj = targetNode.get("Input");
+            if (!(inputObj instanceof List)) {
+                throw new RuntimeException("目标节点 Input 结构不正确: " + targetNodeName);
+            }
+            List<Object> inputList = (List<Object>) inputObj;
+
+            for (Map.Entry<String, String> fieldMapping : fieldMap.entrySet()) {
+                String targetField = fieldMapping.getKey();
+                String sourceField = fieldMapping.getValue(); // 格式 sourceNode.input/output.field
+
+                String[] parts = sourceField.split("\\.");
+                if (parts.length != 3) {
+                    throw new RuntimeException("sourceField 格式不合法：" + sourceField);
+                }
+                String sourceNodeName = parts[0];
+                String sourceType = parts[1]; // input/output
+                String sourceFieldName = parts[2];
+
+                Object sourceNodeObj = states.get(sourceNodeName);
+                if (!(sourceNodeObj instanceof Map)) {
+                    throw new RuntimeException("源节点不存在: " + sourceNodeName);
+                }
+                Map<String, Object> sourceNode = (Map<String, Object>) sourceNodeObj;
+
+                // 获取源字段值
+                Object sourceValue = null;
+                if ("input".equalsIgnoreCase(sourceType)) {
+                    sourceValue = extractInputField(sourceNode, sourceFieldName);
+                } else if ("output".equalsIgnoreCase(sourceType)) {
+                    sourceValue = extractOutputField(sourceNode, sourceFieldName);
+                } else {
+                    throw new RuntimeException("sourceType 必须为 input 或 output: " + sourceType);
+                }
+
+                // 更新目标节点 Input
+                boolean updated = updateTargetInput(inputList, targetField, sourceValue);
+                if (!updated) {
+                    throw new RuntimeException("目标字段不存在或无法更新: " + targetField + " in node " + targetNodeName);
+                }
+            }
+        }
+    }
+
+    /**
+     * 从节点 Input 中提取字段的值（仅支持一层）
+     */
+    private static Object extractInputField(Map<String, Object> node, String fieldName) {
+        Object inputObj = node.get("Input");
+        if (!(inputObj instanceof List)){
+            return null;
+        }
+        List<Object> inputList = (List<Object>) inputObj;
+        for (Object item : inputList) {
+            if (item instanceof Map) {
+                Map<String, Object> mapItem = (Map<String, Object>) item;
+                if (mapItem.containsKey(fieldName)) {
+                    return mapItem.get(fieldName);
+                }
+            } else if (item instanceof String) {
+                // 简单类型 input
+                if (fieldName.equals(item)) {
+                    return item;
+                }
+            }
+        }
+        throw new RuntimeException("字段未找到: " + fieldName);
+    }
+
+    /**
+     * 从节点 Output 中提取字段映射字符串（仅支持一层）
+     */
+    private static Object extractOutputField(Map<String, Object> node, String fieldName) {
+        Object outputObj = node.get("Output");
+        if (!(outputObj instanceof Map)){
+            return null;
+        }
+        Map<String, String> outputMap = (Map<String, String>) outputObj;
+        if (outputMap.containsKey(fieldName)){
+            return outputMap.get(fieldName);
+        }
+        // 如果没有直接匹配字段，构造默认形式
+        String stateId = (String) node.get("ServiceName");
+        return "$.[" + stateId + "Result].fields['" + fieldName + "']";
+    }
+
+    /**
+     * 更新目标节点 Input 的值（仅支持第一层字段）
+     */
+    private static boolean updateTargetInput(List<Object> inputList, String targetField, Object sourceValue) {
+        for (int i = 0; i < inputList.size(); i++) {
+            Object item = inputList.get(i);
+            if (item instanceof Map) {
+                Map<String, Object> mapItem = (Map<String, Object>) item;
+                if (mapItem.containsKey(targetField)) {
+                    mapItem.put(targetField, sourceValue);
+                    return true;
+                }
+            } else if (item instanceof String) {
+                // 简单类型 Input
+                if (targetField.equals(item)) {
+                    inputList.set(i, sourceValue);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 }

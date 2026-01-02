@@ -2,10 +2,7 @@ package com.server.example.starter.util;
 
 import java.io.File;
 import java.math.BigDecimal;
-import java.util.Arrays;
-import java.util.Date;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 /**
  * @author muhai
@@ -213,5 +210,37 @@ public class Test {
 //        File retryFile = writeStateMachineToFile(retryStateMachine, "retry_sequence_machine");
 //        System.out.println("示例5 顺序节点 + 各自 Retry 状态机JSON已生成: " + retryFile.getAbsolutePath());
 
+
+        // ==== 示例2：顺序节点 A -> B -> C -> D，D 为尾节点,其中B为非标准SAGA节点  验证节点间参数映射 ====  方式3
+        //map<targetNode,map<targetField,sourceField>>
+        //map<B,map<request.custNo,A.request.custNo>
+        //map<B,map<reqeust.custNo,A.resultDto.custNo>
+        //targNode格式为：     SimpleService  则为simpleService
+        //targetField格式为：  ComplexParamRequest.custNo
+        //sourceField格式为：  ParamPassService.ComplexParamRequest.custNo
+
+//        List<SagaStateMachineGeneratorService.Participant> seqParticipants_7 = Arrays.asList(
+//                SagaStateMachineGeneratorService.Participant.builder(SimpleService.class, "test", String.class).build(),
+//                SagaStateMachineGeneratorService.Participant.builder(NonSagaService.class, "query", String.class).build(),
+//                SagaStateMachineGeneratorService.Participant.builder(ComplexParamService.class, "insert", ComplexParamRequest.class).build(),
+//                SagaStateMachineGeneratorService.Participant.builder(ParamPassService.class, "insert", ParamPassRequest.class).build()
+//        );
+//        Map<String, Object> sm1_7 = generateStateMachine(seqParticipants_7, "SeqStateMachine_7_3");
+//
+//        //构建参数映射
+//        //map<targetNode,map<targetField,sourceField>>
+//        ////map<targetNode,map<field,sourceNode.input/output.field>>      目标字段必须位于对象第一层，不允许嵌套
+//        Map<String, Map<String, String>> mapping = new HashMap<>();
+//        Map<String, String> paramPassMap = new HashMap<>();
+//        paramPassMap.put("custNo", "complexParamService.input.custNo");
+//        paramPassMap.put("customerDto", "complexParamService.input.customerDto");
+//        paramPassMap.put("code", "complexParamService.output.code");
+//
+//        mapping.put("paramPassService", paramPassMap);
+//
+//        SagaStateMachineGeneratorService.applyParamMapping(sm1_7, mapping);
+//
+//        File f1_7 = writeStateMachineToFile(sm1_7, "seq_state_machine_7_3");
+//        System.out.println("顺序状态机生成: " + f1_7.getAbsolutePath());
     }
 }
